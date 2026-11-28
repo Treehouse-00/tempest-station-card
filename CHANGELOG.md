@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0
+
+- **A Quarter range.** Between Days and Months, Quarter shows the last 13 weeks. Temperature, wind, pressure and humidity are drawn as daily averages inside their daily range; sunshine, rain and lightning are totalled by week. The weeks are seven-day blocks that end today, so every week is whole and the last one is this week so far. Hover reads a day, or a week's total, and the table lists the 13 weeks with their highs, lows, averages and totals.
+- **Quarter shares the daily record with Months**, so switching between the two fetches nothing new. It fills in as history accumulates: a new station shows its first days at the right of the axis.
+- `range: quarter` opens the card on it.
+
 ## 1.4.1
 
 - **The card always draws on arrival.** When Home Assistant handed the card its data before placing it on the page, it stayed blank until the next update, and a dashboard reopened from the menu could come back frozen. It now draws the moment it is placed, and restarts cleanly when a dashboard is reopened.

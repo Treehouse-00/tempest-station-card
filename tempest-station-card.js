@@ -9,7 +9,8 @@
  * window's height. The Now column holds the reading, what it means and six
  * scales that place it. The time column holds wind and sun over a meteogram:
  * every measure stacked on one time axis (the last 24 hours and the next 12,
- * 14 days and the forecast's 5, the last 12 months, or year by year) and read
+ * 14 days and the forecast's 5, the last 13 weeks, the last 12 months, or
+ * year by year) and read
  * through one crosshair. Narrower screens stack the same parts and scroll.
  *
  * Scales and their sources:
@@ -40,13 +41,13 @@
  *   station: st_00012345          # entity slug; auto-detected when omitted
  *   forecast: weather.forecast_home
  *   name: Backyard                # optional place name; heads the Now column in place of "Now"
- *   range: days                   # hours | days | months | years; the viewer's last choice wins
+ *   range: days                   # hours | days | quarter | months | years; the viewer's last choice wins
  *   entities: { temperature: sensor.x }   # per-key overrides
  */
 (() => {
   "use strict";
   const TAG = "tempest-station-card";
-  const VERSION = "1.4.1";
+  const VERSION = "1.5.0";
   if (customElements.get(TAG)) return;
 
   /* ---------- units ---------- */
@@ -358,8 +359,10 @@
   const DAY = 864e5;
   const REFRESH_MS = 300e3;
   const PAST = 24 * HOUR, AHEAD = 12 * HOUR;
-  const PAST_DAYS = 14, AHEAD_DAYS = 5;
-  const RANGES = ["hours", "days", "months", "years"];
+  const PAST_DAYS = 14, AHEAD_DAYS = 5, QUARTER_WEEKS = 13;
+  const RANGES = ["hours", "days", "quarter", "months", "years"];
+  // The long-term statistics each range reads: Quarter shares the daily record Months fetches.
+  const LONG_SLOT = { quarter: "months", months: "months", years: "years" };
   // The WeatherFlow integration names a station's entities sensor.st_<serial>_<measure>.
   const findStation = (states) => { const id = Object.keys(states).find((e) => /^sensor\.st_[0-9a-z]+_temperature$/.test(e)); return id ? id.slice(7, -12) : null; };
   const RANGE_KEY = "tempest-station-card:range";
@@ -1674,6 +1677,122 @@ tr.fc td { color: var(--wx-ink2); }
       };
     }
 
+    // Quarter: the last 13 weeks. Continuous measures as daily averages inside their daily range; totals by week, in
+    // seven-day blocks that end today, so every week is whole and the last one is this week so far.
+    _quarterSpec(m) {
+      const f = m.f, sod = m.sod;
+      const data = this._long?.months?.data ?? {};
+      const dayOf = (t) => f.startOfDay(t + 12 * HOUR);
+      const next = (d) => f.startOfDay(d + 30 * HOUR);
+      const total = QUARTER_WEEKS * 7;
+      // Count back in local days, not 24-hour blocks, so a daylight-saving change keeps every day on midnight.
+      const x0 = f.startOfDay(sod - (total - 1) * DAY + 12 * HOUR), x1 = next(sod);
+      const days = [];
+      for (let d = x0; d < x1; d = next(d)) days.push(d);
+      const weeks = [];
+      for (let i = 0; i < days.length; i += 7) { const last = days[Math.min(i + 6, days.length - 1)]; weeks.push({ t0: days[i], t1: next(last), last }); }
+      const rows = (k) => (data[this._ents[k]] ?? []).map((r) => ({ d: dayOf(typeof r.start === "number" ? r.start : Date.parse(r.start)), ...r })).filter((r) => r.d >= x0 && r.d < x1);
+      const mid = (d) => d + (next(d) - d) / 2;
+      const su = m.wind.unit, pu = m.pres.unit, ru = m.rain.unit;
+      const deg1 = (v) => `${f.num(v, 1)}°`;
+      const pdp = presDp(pu), rdp = ru === "in" ? 2 : 1;
+      const fin = (v) => (Number.isFinite(v) ? v : null);
+      const series = (k, field) => rows(k).filter((r) => fin(r[field]) !== null).map((r) => ({ t: mid(r.d), v: r[field], d: r.d }));
+      const bandOf = (kLo, fLo, kHi, fHi) => {
+        const hi = new Map(rows(kHi).map((r) => [r.d, r[fHi]]));
+        return rows(kLo).filter((r) => fin(r[fLo]) !== null && fin(hi.get(r.d)) !== null).map((r) => ({ t: mid(r.d), lo: r[fLo], hi: hi.get(r.d), d: r.d }));
+      };
+      const tMean = series("temperature", "mean"), tBand = bandOf("temperature", "min", "temperature", "max");
+      const wMean = series("wind_speed_average", "mean"), wBand = bandOf("wind_lull", "min", "wind_gust", "max");
+      const pMean = series("air_pressure", "mean"), pBand = bandOf("air_pressure", "min", "air_pressure", "max");
+      const hMean = series("humidity", "mean"), hBand = bandOf("humidity", "min", "humidity", "max");
+      // "Nov 21 – 27": a week by its first and last day; the last week is this week so far, and a week the record
+      // only partly covers says how many days it holds.
+      const dfmt = new Intl.DateTimeFormat(f.lang, { timeZone: f.tz, month: "short", day: "numeric" });
+      const weekName = (w) => { try { return dfmt.formatRange(w.t0, w.last); } catch (e) { return `${f.date(w.t0)}–${f.date(w.last)}`; } };
+      const inWeek = (w) => (r) => r.d >= w.t0 && r.d < w.t1;
+      const weekCap = (w, n, sep) => `${weekName(w)}${w.t1 > sod ? `${sep}so far` : n < 7 ? `${sep}${n} ${n === 1 ? "day" : "days"}` : ""}`;
+      const totals = (k, fn) => weeks.map((w) => {
+        const rs = rows(k).filter(inWeek(w));
+        return { t0: w.t0, t1: w.t1, w, v: rs.reduce((a, r) => a + fn(r), 0), n: rs.length };
+      }).filter((b) => b.n > 0);
+      const sunBars = totals("irradiance", (r) => (r.d === sod ? m.sun.kwh ?? 0 : (fin(r.mean) ?? 0) * 0.024));
+      const rainBars = totals("precipitation", (r) => Math.max(0, fin(r.change) ?? 0));
+      const boltBars = totals("lightning_count", (r) => Math.max(0, fin(r.change) ?? 0));
+      const nDays = tMean.length;
+      const enough = nDays >= 2;
+      const waiting = nDays ? `Daily history: ${nDays} ${nDays === 1 ? "day" : "days"} of ${total} so far` : "Daily history starts after the first full day";
+      const span = enough ? (nDays >= total ? `last ${QUARTER_WEEKS} weeks` : `last ${nDays} days`) : "";
+      const top = (arr, key, sign) => arr.reduce((a, x) => (x[key] !== null && (!a || sign * (x[key] - a[key]) > 0) ? x : a), null);
+      const dayIdx = (t) => (t >= x0 && t < x1 ? f.startOfDay(t) : null);
+      const lineAt = (pts, bandPts, fmt, unit) => (t) => {
+        const d = dayIdx(t); if (d === null) return readout("—");
+        const p = nearest(pts, mid(d), 2 * HOUR), b = bandPts ? nearest(bandPts, mid(d), 2 * HOUR) : null;
+        return readout(p ? fmt(p.v) : "—", p ? unit : "", b ? `${span2(fmt(b.lo), fmt(b.hi))}${unit && unit !== "%" ? NB + unit : unit}` : "");
+      };
+      const barAt = (bars, unit, fmt) => (t) => { const b = bars.find((x) => t >= x.t0 && t < x.t1); return readout(b ? fmt(b.v) : "—", b ? unit : "", b ? weekCap(b.w, b.n, ", ") : ""); };
+      const strips = [
+        { key: "temp", name: "Temperature", qual: "", bandLabel: "daily range", kind: "lines", h: 136, w: 2.3, min: 80, yFmt: (v) => `${f.num(v)}°`, minSpan: 10, empty: enough ? null : waiting,
+          lines: [{ key: "t", color: "var(--wx-temp)", pts: tMean, band: tBand }],
+          head: () => { const hi = top(tBand, "hi", 1), lo = top(tBand, "lo", -1);
+            return readout(hi && lo ? `${span2(f.num(lo.lo), f.num(hi.hi))}°` : "—", "", hi && lo ? `Low ${f.date(lo.d)} · high ${f.date(hi.d)}` : "Collecting",
+              tMean.length ? [{ text: `Average ${deg1(mean(tMean.map((p) => p.v)))}` }] : []); },
+          at: lineAt(tMean, tBand, deg1, "") },
+        { key: "wind", name: "Avg wind", qual: "", bandLabel: "gusts", kind: "lines", h: 88, w: 1.5, min: 56, yFmt: (v) => f.num(v), yMin: 0, minSpan: 10, empty: enough ? null : waiting,
+          lines: [{ key: "w", color: "var(--wx-wind)", pts: wMean, band: wBand }],
+          head: () => { const g = top(wBand, "hi", 1);
+            return readout(wMean.length ? f.num(mean(wMean.map((p) => p.v)), 1) : "—", wMean.length ? su : "", g ? `Gusts to ${f.num(g.hi, 1)}, ${f.date(g.d)}` : "Collecting"); },
+          at: lineAt(wMean, wBand, (v) => f.num(v, 1), su) },
+        { key: "pres", name: "Avg pressure", qual: "", bandLabel: "daily range", kind: "lines", h: 64, w: 1, min: 56, yFmt: (v) => f.num(v, presDp(pu) - 1), minSpan: hpaIn(20, pu), empty: enough ? null : waiting,
+          lines: [{ key: "p", color: "var(--wx-pres)", pts: pMean, band: pBand }],
+          head: () => { const lo = top(pBand, "lo", -1), hi = top(pBand, "hi", 1);
+            return readout(pMean.length ? f.num(mean(pMean.map((p) => p.v)), pdp) : "—", pMean.length ? pu : "", lo && hi ? `Range ${span2(f.num(lo.lo, pdp), f.num(hi.hi, pdp))}` : "Collecting"); },
+          at: lineAt(pMean, pBand, (v) => f.num(v, pdp), pu) },
+        { key: "rh", name: "Avg humidity", qual: "", bandLabel: "daily range", kind: "lines", h: 64, w: 1, min: 56, yFmt: (v) => `${f.num(v)}%`, yMin: 0, yMax: 100, empty: enough ? null : waiting,
+          lines: [{ key: "rh", color: "var(--wx-dew)", pts: hMean, band: hBand }],
+          head: () => readout(hMean.length ? f.num(mean(hMean.map((p) => p.v))) : "—", hMean.length ? "%" : "", hMean.length ? `Average, ${span}` : "Collecting"),
+          at: lineAt(hMean, hBand, (v) => f.num(v), "%") },
+        { key: "sun", name: "Sunshine", qual: "", kind: "bars", h: 72, w: 1.2, min: 56, color: "var(--wx-sun)", bars: sunBars, fmt: (v) => f.num(v), empty: enough ? null : waiting,
+          head: () => { const b = top(sunBars, "v", 1);
+            return readout(f.num(sunBars.reduce((a, x) => a + x.v, 0)), "kWh/m²", `Total, ${span}`, b ? [{ text: `Sunniest ${weekName(b.w)}` }] : []); },
+          at: barAt(sunBars, "kWh/m²", (v) => f.num(v)) },
+        { key: "rain", name: "Rain", qual: "", kind: "bars", h: 64, w: 1.05, min: 56, color: "var(--wx-rain)", bars: rainBars, fmt: (v) => f.num(v, rdp),
+          empty: !enough ? waiting : rainBars.every((b) => b.v <= 0) ? `No rain in the ${span}` : null, zero: enough,
+          head: () => { const w = top(rainBars, "v", 1);
+            return readout(f.num(rainBars.reduce((a, x) => a + x.v, 0), rdp), ru, `Total, ${span}`, w && w.v > 0 ? [{ text: `Wettest ${weekName(w.w)}` }] : []); },
+          at: barAt(rainBars, ru, (v) => f.num(v, rdp)) },
+        { key: "bolt", name: "Lightning", qual: "", kind: "bars", h: 64, w: 1.05, min: 56, color: "var(--wx-bolt)", bars: boltBars, fmt: (v) => f.num(v),
+          empty: !enough ? waiting : boltBars.every((b) => b.v <= 0) ? `No lightning in the ${span}` : null, zero: enough,
+          head: () => { const b = top(boltBars, "v", 1);
+            return readout(f.num(boltBars.reduce((a, x) => a + x.v, 0)), "strikes", `Total, ${span}`, b && b.v > 0 ? [{ text: `Most ${weekName(b.w)}` }] : []); },
+          at: barAt(boltBars, "strikes", (v) => f.num(v)) },
+      ];
+      return {
+        range: "quarter", title: `Last ${QUARTER_WEEKS} weeks`, x0, x1, marker: null, step: DAY, bigStep: 7 * DAY, loading: !this._long?.months, failed: this._long?.months?.error,
+        snap: (t) => { const d = dayIdx(t); return d === null ? t : mid(d); }, strips,
+        when: (t) => { const d = dayIdx(t); return d === null ? "" : `${f.weekday(d)}, ${f.date(d)}`; },
+        weeks,
+        table: () => {
+          const agg = (k, field, how, w) => {
+            const vs = rows(k).filter(inWeek(w)).map((r) => fin(r[field])).filter((v) => v !== null);
+            return !vs.length ? null : how === "max" ? Math.max(...vs) : how === "min" ? Math.min(...vs) : mean(vs);
+          };
+          const n = (v, dp) => (v === null ? "—" : f.num(v, dp));
+          const dg = (v) => (v === null ? "—" : deg1(v));
+          const bar = (bars, w) => bars.find((b) => b.t0 === w.t0) ?? null;
+          return {
+            head: ["Week", "High", "Low", "Average", `Wind (${su})`, `Gust (${su})`, `Pressure (${pu})`, "Humidity (%)", "Sunshine (kWh/m²)", `Rain (${ru})`, "Lightning (strikes)"],
+            rows: weeks.slice().reverse().map((w) => ({ w, nT: rows("temperature").filter(inWeek(w)).length })).filter((x) => x.nT > 0).map(({ w, nT }) => {
+              const s = bar(sunBars, w), rn = bar(rainBars, w), b = bar(boltBars, w);
+              return { cells: [weekCap(w, nT, " · "), dg(agg("temperature", "max", "max", w)), dg(agg("temperature", "min", "min", w)),
+                dg(agg("temperature", "mean", "mean", w)), n(agg("wind_speed_average", "mean", "mean", w), 1), n(agg("wind_gust", "max", "max", w), 1),
+                n(agg("air_pressure", "mean", "mean", w), pdp), n(agg("humidity", "mean", "mean", w), 0), s ? f.num(s.v, 1) : "—", rn ? f.num(rn.v, rdp) : "—", b ? f.num(b.v) : "—"] };
+            }),
+          };
+        },
+      };
+    }
+
     // Months: the last 12 months. Continuous measures as daily averages inside their daily range; totals by month.
     _monthsSpec(m) {
       const f = m.f, sod = m.sod, now = m.now;
@@ -1900,24 +2019,26 @@ tr.fc td { color: var(--wx-ink2); }
       };
     }
 
-    // Months and Years read the long-term statistics, which grow with the station; fetch them when shown, then every 6 h.
+    // Quarter, Months and Years read the long-term statistics, which grow with the station; fetch them when shown,
+    // then every 6 h. Quarter and Months share one fetch of the daily record.
     async _ensureLong(range) {
-      if ((range !== "months" && range !== "years") || !this._hass || !this._ents) return;
+      const key = LONG_SLOT[range];
+      if (!key || !this._hass || !this._ents) return;
       this._long = this._long ?? {};
-      const slot = this._long[range];
-      if ((slot && Date.now() - slot.at < (slot.error ? 5 * 60e3 : 6 * HOUR)) || this._longPending?.[range]) return;
-      (this._longPending = this._longPending ?? {})[range] = true;
+      const slot = this._long[key];
+      if ((slot && Date.now() - slot.at < (slot.error ? 5 * 60e3 : 6 * HOUR)) || this._longPending?.[key]) return;
+      (this._longPending = this._longPending ?? {})[key] = true;
       const f = this._fmt(), now = Date.now();
       try {
-        const start = range === "months" ? f.startOfDay(f.startOfDay(now) - 365 * DAY + 12 * HOUR) : f.startOfDay(Date.UTC(f.parts(now).year - 5, 0, 1) + 12 * HOUR);
+        const start = key === "months" ? f.startOfDay(f.startOfDay(now) - 365 * DAY + 12 * HOUR) : f.startOfDay(Date.UTC(f.parts(now).year - 5, 0, 1) + 12 * HOUR);
         const data = await this._hass.callWS({ type: "recorder/statistics_during_period", start_time: new Date(start).toISOString(),
-          statistic_ids: LONG_KEYS.map((k) => this._ents[k]), period: range === "months" ? "day" : "month", types: ["mean", "min", "max", "change"] });
-        this._long[range] = { data: data ?? {}, at: Date.now() };
+          statistic_ids: LONG_KEYS.map((k) => this._ents[k]), period: key === "months" ? "day" : "month", types: ["mean", "min", "max", "change"] });
+        this._long[key] = { data: data ?? {}, at: Date.now() };
       } catch (e) {
-        this._long[range] = { data: {}, at: Date.now(), error: e?.message ?? String(e) };
+        this._long[key] = { data: {}, at: Date.now(), error: e?.message ?? String(e) };
       }
-      this._longPending[range] = false;
-      if (this._range === range) this._renderAll(true);
+      this._longPending[key] = false;
+      if (LONG_SLOT[this._range] === key) this._renderAll(true);
     }
 
     // Strip heights: in the one-screen layout they share the body's height by weight; otherwise their natural size.
@@ -1955,7 +2076,8 @@ tr.fc td { color: var(--wx-ink2); }
     }
 
     _spec(m) {
-      return this._range === "years" ? this._yearsSpec(m) : this._range === "months" ? this._monthsSpec(m) : this._range === "days" ? this._daysSpec(m) : this._hoursSpec(m);
+      const r = this._range;
+      return r === "years" ? this._yearsSpec(m) : r === "months" ? this._monthsSpec(m) : r === "quarter" ? this._quarterSpec(m) : r === "days" ? this._daysSpec(m) : this._hoursSpec(m);
     }
 
     _drawMeteogram() {
@@ -2151,6 +2273,14 @@ tr.fc td { color: var(--wx-ink2); }
           const today = i === spec.todayIdx;
           if (!today && ((spec.todayIdx - i) % every !== 0 || Math.abs(i - spec.todayIdx) < every)) return;
           put(padL + slot * (i + 0.5), today ? "Today" : f.dayLabel(d), today);
+        });
+      } else if (spec.range === "quarter") {
+        // A date at the start of each week, counted back from this week so the latest is always named.
+        const n = spec.weeks.length, every = Math.max(1, Math.ceil(56 / (pw / n)));
+        spec.weeks.forEach((w, i) => {
+          const x = sx(w.t0);
+          if ((n - 1 - i) % every || !clear(x)) return;
+          put(x, f.date(w.t0), false);
         });
       } else if (spec.range === "months") {
         const short = new Intl.DateTimeFormat(f.lang, { timeZone: f.tz, month: "short" });

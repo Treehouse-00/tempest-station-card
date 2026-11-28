@@ -1,6 +1,6 @@
 # Tempest Station Card
 
-A Home Assistant dashboard card for WeatherFlow Tempest weather stations. It shows the reading now, what it means in plain words, the wind and the sun, and a meteogram of every measure on one time axis: the last 24 hours, the last 14 days, the last 12 months, or year by year. On a laptop it fits one screen without scrolling.
+A Home Assistant dashboard card for WeatherFlow Tempest weather stations. It shows the reading now, what it means in plain words, the wind and the sun, and a meteogram of every measure on one time axis: the last 24 hours, the last 14 days, the last 13 weeks, the last 12 months, or year by year. On a laptop it fits one screen without scrolling.
 
 **[Try it in your browser](https://treehouse-00.github.io/tempest-station-card/demo/)** with an invented station, no Home Assistant needed.
 
@@ -15,13 +15,13 @@ A Home Assistant dashboard card for WeatherFlow Tempest weather stations. It sho
 - **Sun.** Measured sunlight under the clear-sky curve for your location, so cloud reads as a bite out of the bell. It also shows today's energy, sunrise or sunset, and day length.
 - **Meteogram.** Temperature (with dew point and wet bulb), wind and gusts, pressure, humidity, sunshine, rain and lightning, stacked on one time axis and read through one crosshair. Hover, drag a finger across it, or use the arrow keys to read any moment. Every range also has a table view, and the table downloads as CSV.
 
-![Days, months and years](images/ranges.png)
+![Days, quarter, months and years](images/ranges.png)
 
 ## Requirements
 
 - Home Assistant 2023.9 or newer. It was developed and tested on 2026.10.
 - A Tempest station set up with Home Assistant's **WeatherFlow** integration, the local one that listens to the station over UDP. The card finds the station from entities named like `sensor.st_00012345_temperature`.
-- The recorder, with its long-term statistics, which are on by default. Months and Years fill in as history accumulates.
+- The recorder, with its long-term statistics, which are on by default. Quarter, Months and Years fill in as history accumulates.
 - Optionally, a weather entity with a forecast, such as `weather.forecast_home` from the Met.no integration that Home Assistant sets up during onboarding. It draws the dashed forecast lines and bars.
 
 ## Installation
@@ -57,7 +57,7 @@ With one Tempest station and Met.no's default forecast entity, that's all it nee
 | `station` | found automatically | The station's entity slug: `st_00012345` from `sensor.st_00012345_temperature`. Set it if you have more than one station. |
 | `forecast` | `weather.forecast_home` | A weather entity to draw the forecast from. |
 | `name` | `Now` | A place name to head the left column, such as `Backyard`. |
-| `range` | `hours` | The range to open on: `hours`, `days`, `months` or `years`. Each viewer's last choice is remembered in their browser. |
+| `range` | `hours` | The range to open on: `hours`, `days`, `quarter`, `months` or `years`. Each viewer's last choice is remembered in their browser. |
 | `entities` | — | Per-measure overrides for renamed entities, for example `entities: { temperature: sensor.my_tempest_temperature }`. |
 
 ## Units and language
